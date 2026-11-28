@@ -6,6 +6,10 @@ import { proctoringAccessAllowed, PROCTORING_HEADER, PROCTORING_REQUIRED } from 
 
 export async function proxy(req: NextRequest) {
   const path = req.nextUrl.pathname;
+  // Remote judge nodes authenticate with Bearer njj_/njjoin_ tokens inside /api/judge/* routes.
+  if (path.startsWith("/api/judge/")) {
+    return NextResponse.next();
+  }
   const bearerToken = req.headers.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
   const globalToken = req.cookies.get("auth_token")?.value;
   const globalUser = globalToken ? await getVerifiedGlobalUser(globalToken) : null;

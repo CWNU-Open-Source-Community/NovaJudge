@@ -34,6 +34,7 @@ services:
       retries: 5
 
   go-judge:
+    profiles: ["all-in-one"]
     build:
       context: .
       dockerfile: Dockerfile
@@ -41,8 +42,8 @@ services:
     container_name: xcpc-go-judge
     restart: unless-stopped
     ports:
-      - "5050:5050"
-      - "5051:5051"
+      - "127.0.0.1:5050:5050"
+      - "127.0.0.1:5051:5051"
     volumes:
       - /tmp/judge:/tmp/judge
       # go-judge must create and manage cgroups for sandboxed processes.

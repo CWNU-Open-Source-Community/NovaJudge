@@ -27,7 +27,7 @@ import type {
   DebugAllSamplesResult,
   SampleDebugResult,
   SampleDebugVerdict,
-} from "@/lib/judge";
+} from "@/lib/judge-protocol";
 
 const SectionTitle = ({ children }: { children: React.ReactNode }) => (
   <h3 className="text-lg font-bold text-blue-800 border-l-4 border-blue-600 pl-3 mb-3 font-serif tracking-wide">

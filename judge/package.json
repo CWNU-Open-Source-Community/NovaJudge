@@ -1,0 +1,27 @@
+{
+  "name": "novajudge-judge",
+  "version": "2.2.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "novajudge-judge": "./dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/copy-assets.mjs",
+    "start": "tsx src/cli.ts",
+    "start:dist": "node dist/cli.js",
+    "test": "node scripts/test.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "jszip": "^3.10.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.0",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3"
+  },
+  "engines": {
+    "node": "^20.19.0 || ^22.12.0 || >=24.0.0"
+  }
+}

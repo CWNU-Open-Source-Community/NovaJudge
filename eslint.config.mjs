@@ -15,6 +15,8 @@ const eslintConfig = defineConfig([
     "lib/generated/**",
     "public/monaco/**",
     ".local/**",
+    "judge/dist/**",
+    "judge/node_modules/**",
   ]),
 ]);
 

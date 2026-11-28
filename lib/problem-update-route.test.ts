@@ -72,6 +72,7 @@ function harness(options: {
         return save();
       },
     },
+    "@/lib/problem-bundle-store": { syncProblemDataVersion: async () => null },
   };
   const filename = "app/api/problems/[id]/update/route.ts";
   const compiled = ts.transpileModule(readFileSync(path.resolve(filename), "utf8"), {

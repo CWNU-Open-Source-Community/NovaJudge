@@ -1,35 +1,76 @@
 import { redis } from "./redis";
 import { judgeQueue } from "./queue";
+import { prisma } from "./prisma";
+import type { ActiveJobSummary, JudgeNodeStatus, ToolchainInfo } from "./judge-protocol";
 
-// 判题机在 Redis 中的注册信息。心跳与自增序号使用不同的命名空间，
-// 避免扫描在线判题机时把 judge:worker:seq 当作 JSON 心跳记录解析。
 export const JUDGE_WORKER_KEY_PREFIX = "judge:worker:heartbeat:";
 export const JUDGE_WORKER_SEQUENCE_KEY = "judge:worker:seq";
 
-// 心跳过期时间（秒）。Worker 每 5 秒续期一次，超过 15 秒没有心跳即视为离线，
-// 对应的 Redis key 会自动过期消失。
-export const JUDGE_WORKER_HEARTBEAT_TTL = 15;
+// 心跳过期时间（秒）。评测机每 5 秒心跳一次，超过 20 秒无心跳视为离线。
+export const JUDGE_WORKER_HEARTBEAT_TTL = 20;
 
-// 比赛状态调度器（PENDING->RUNNING->ENDED）的租约 key，
-// 用于在多台判题机之间选出一个 leader 来执行，避免重复调度。
+// 控制面调度器（比赛状态流转 + 租约回收）的分布式租约 key。
 export const SCHEDULER_LEASE_KEY = "judge:scheduler:leader";
 
 export interface JudgeWorkerInfo {
-  /** 判题机唯一编号，例如 "1"、"2"、"MacBook-3" */
+  /** 节点 ID（JudgeNode.id） */
   id: string;
+  /** 后台显示名称 */
+  name?: string;
+  /** 节点控制状态 */
+  status?: JudgeNodeStatus;
+  /** 所属评测池 */
+  pools?: string[];
   pid: number;
   hostname: string;
   platform: string;
-  /** 单机并发判题数（JUDGE_CONCURRENCY） */
+  arch?: string;
+  cpuCount?: number;
+  lastIp?: string;
   concurrency: number;
   startedAt: number;
   lastHeartbeat: number;
-  /** 已处理完的任务数 */
   processed: number;
-  /** 当前正在处理的任务 */
-  activeJobs: { jobId: string; submissionId: string }[];
-  /** 该判题机使用的 go-judge 地址 */
+  activeJobs: { jobId: string; submissionId: string; kind?: string; problemId?: number }[];
   judgeApi: string;
+  goJudgeOnline?: boolean;
+  goJudgeVersion?: string;
+  toolchainHash?: string;
+  toolchainInfo?: ToolchainInfo;
+  cacheBytes?: number;
+}
+
+export interface RegisteredJudgeNodeView {
+  id: string;
+  name: string;
+  tokenPrefix: string;
+  status: JudgeNodeStatus;
+  pools: string[];
+  online: boolean;
+  hostname: string | null;
+  platform: string | null;
+  arch: string | null;
+  cpuCount: number | null;
+  concurrency: number | null;
+  lastIp: string | null;
+  goJudgeOnline: boolean;
+  goJudgeVersion: string | null;
+  toolchainHash: string | null;
+  toolchainInfo: ToolchainInfo | null;
+  lastHeartbeat: number | null;
+  startedAt: number | null;
+  processed: number;
+  activeJobs: { jobId: string; submissionId: string; kind?: string; problemId?: number }[];
+  cacheBytes: number | null;
+  createdAt: string;
+}
+
+export interface JudgeClusterOverview {
+  workers: JudgeWorkerInfo[];
+  nodes: RegisteredJudgeNodeView[];
+  queue: Record<string, number> | null;
+  toolchainMismatch: boolean;
+  distinctToolchains: string[];
 }
 
 function keyOf(id: string) {
@@ -85,7 +126,16 @@ async function withRegistryReadTimeout<T>(operation: Promise<T>): Promise<T> {
   }
 }
 
-/** 注册 / 刷新一台判题机的心跳信息 */
+export function toWorkerActiveJobs(activeJobs: ActiveJobSummary[]) {
+  return activeJobs.map((job) => ({
+    jobId: job.jobId,
+    submissionId: job.submissionId || job.jobId,
+    kind: job.kind,
+    problemId: job.problemId,
+  }));
+}
+
+/** 注册 / 刷新一台评测机的实时心跳信息 */
 export async function registerJudgeWorker(info: JudgeWorkerInfo) {
   await redis.set(
     keyOf(info.id),
@@ -95,16 +145,14 @@ export async function registerJudgeWorker(info: JudgeWorkerInfo) {
   );
 }
 
-/** 判题机关闭时注销自己 */
+/** 评测机关闭或被禁用时清理心跳 */
 export async function unregisterJudgeWorker(id: string) {
   await redis.del(keyOf(id));
 }
 
-/** 列出当前所有在线的判题机（按 ID 排序，数字优先） */
+/** 列出当前所有在线的评测机 */
 export async function listJudgeWorkers(): Promise<JudgeWorkerInfo[]> {
   try {
-    // BullMQ 共用的 Redis 连接允许无限重试。后台读操作额外加一个短超时，
-    // Redis 短暂不可用时返回空列表，避免管理页一直挂起。
     if (redis.status !== "ready") return [];
 
     const keys: string[] = [];
@@ -131,33 +179,93 @@ export async function listJudgeWorkers(): Promise<JudgeWorkerInfo[]> {
 
     for (let i = 0; i < keys.length; i++) {
       const raw = values[i];
-      if (!raw) continue; // key 刚好过期了
+      if (!raw) continue;
       try {
         const info: unknown = JSON.parse(raw);
         if (!isJudgeWorkerInfo(info)) continue;
 
-        // key 与 payload 必须指向同一台判题机，避免损坏数据混入结果。
         const idFromKey = keys[i].slice(JUDGE_WORKER_KEY_PREFIX.length);
         if (info.id !== idFromKey) continue;
 
-        // 双保险：心跳超过 TTL 的直接视为离线（正常情况下 key 已过期）
         if (now - info.lastHeartbeat > JUDGE_WORKER_HEARTBEAT_TTL * 1000) {
           continue;
         }
         workers.push(info);
       } catch {
-        // 忽略损坏的数据
+        // Ignore malformed entries.
       }
     }
 
     workers.sort((a, b) =>
-      a.id.localeCompare(b.id, undefined, { numeric: true }),
+      (a.name || a.id).localeCompare(b.name || b.id, undefined, { numeric: true }),
     );
     return workers;
   } catch {
-    // Redis 短暂不可用时让监控页降级为空列表，而不是让整个页面报错。
     return [];
   }
+}
+
+/** 融合数据库注册节点与 Redis 实时心跳，生成完整评测集群视图 */
+export async function getJudgeClusterOverview(): Promise<JudgeClusterOverview> {
+  const [workers, queue, dbNodes] = await Promise.all([
+    listJudgeWorkers(),
+    getJudgeQueueStats(),
+    prisma.judgeNode
+      .findMany({ orderBy: [{ createdAt: "asc" }] })
+      .catch(() => []),
+  ]);
+
+  const liveById = new Map(workers.map((w) => [w.id, w]));
+  const nodes: RegisteredJudgeNodeView[] = dbNodes.map((node) => {
+    const live = liveById.get(node.id);
+    const online = !!live && node.status !== "DISABLED";
+    return {
+      id: node.id,
+      name: node.name,
+      tokenPrefix: node.tokenPrefix,
+      status: node.status,
+      pools: node.pools,
+      online,
+      hostname: live?.hostname ?? node.hostname,
+      platform: live?.platform ?? node.platform,
+      arch: live?.arch ?? node.arch,
+      cpuCount: live?.cpuCount ?? node.cpuCount,
+      concurrency: live?.concurrency ?? node.concurrency,
+      lastIp: live?.lastIp ?? node.lastIp,
+      goJudgeOnline: live?.goJudgeOnline ?? false,
+      goJudgeVersion: live?.goJudgeVersion ?? node.goJudgeVersion,
+      toolchainHash: live?.toolchainHash ?? node.toolchainHash,
+      toolchainInfo: (live?.toolchainInfo ?? node.toolchainInfo ?? null) as ToolchainInfo | null,
+      lastHeartbeat: live?.lastHeartbeat ?? (node.lastHeartbeatAt ? node.lastHeartbeatAt.getTime() : null),
+      startedAt: live?.startedAt ?? null,
+      processed: live?.processed ?? 0,
+      activeJobs: live?.activeJobs ?? [],
+      cacheBytes: live?.cacheBytes ?? null,
+      createdAt: node.createdAt.toISOString(),
+    };
+  });
+
+  // Sort online nodes first, then alphabetically by name.
+  nodes.sort((a, b) => {
+    if (a.online !== b.online) return a.online ? -1 : 1;
+    return a.name.localeCompare(b.name, undefined, { numeric: true });
+  });
+
+  const onlineToolchains = [
+    ...new Set(
+      nodes
+        .filter((n) => n.online && n.toolchainHash)
+        .map((n) => n.toolchainHash as string),
+    ),
+  ];
+
+  return {
+    workers,
+    nodes,
+    queue,
+    toolchainMismatch: onlineToolchains.length > 1,
+    distinctToolchains: onlineToolchains,
+  };
 }
 
 /** 获取判题队列的统计信息 */
@@ -165,27 +273,18 @@ export async function getJudgeQueueStats(): Promise<Record<string, number> | nul
   try {
     if (redis.status !== "ready") return null;
 
-    const counts = await withRegistryReadTimeout(
-      judgeQueue.getJobCounts(
-        "waiting",
-        "active",
-        "completed",
-        "failed",
-        "delayed",
-      ),
-    );
+    const counts = await withRegistryReadTimeout(judgeQueue.getJobCounts());
     return counts as Record<string, number>;
   } catch {
-    // Redis 不可用时返回 null，前端显示为不可用
     return null;
   }
 }
 
 /**
- * 尝试获取比赛状态调度器的租约（5 秒）。
- * 只有拿到租约的判题机才执行 updateContestStatus，避免多台判题机重复调度。
+ * 尝试获取控制面调度器的租约（5 秒）。
+ * 多 Web 实例下只有拿到租约的实例执行比赛状态推进与过期租约回收。
  */
-export async function tryAcquireSchedulerLease(workerId: string) {
-  const ok = await redis.set(SCHEDULER_LEASE_KEY, workerId, "EX", 5, "NX");
+export async function tryAcquireSchedulerLease(ownerId: string) {
+  const ok = await redis.set(SCHEDULER_LEASE_KEY, ownerId, "EX", 5, "NX");
   return ok === "OK";
 }

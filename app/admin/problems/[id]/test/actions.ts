@@ -6,7 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
 import { Verdict } from "@/lib/generated/prisma/enums";
 import { enqueueJudge } from "@/lib/queue";
-import { debugProblemSamples } from "@/lib/judge";
+import { runRemoteSampleDebug } from "@/lib/judge-debug";
 import type { ProblemSample } from "@/lib/problem-samples";
 
 export async function adminSubmit(
@@ -77,6 +77,7 @@ export async function debugAllSamples(
         defaultMemoryLimit: true,
         judgeConfig: true,
         samples: true,
+        dataVersion: true,
       },
     });
 
@@ -84,7 +85,7 @@ export async function debugAllSamples(
       return { error: "Problem not found" };
     }
 
-    const result = await debugProblemSamples(
+    const result = await runRemoteSampleDebug(
       {
         ...problem,
         samples: problem.samples as ProblemSample[],

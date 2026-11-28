@@ -1025,7 +1025,8 @@ test("ordinary web submissions keep their default persistence and judge only aft
   const saved: Submission = {
     id: "saved", displayId: 1, contestId: 2, problemId: 1, userId: "team-id", globalUserId: null, virtualParticipationId: null,
     language: "cpp", code: "int main(){}", codeLength: 12, verdict: "PENDING", errorMessage: null,
-    passedTests: 0, totalTests: 0, timeUsed: null, memoryUsed: null, submittedAt: new Date(),
+    passedTests: 0, totalTests: 0, timeUsed: null, memoryUsed: null,
+    judgeNodeId: null, judgeAttemptToken: null, submittedAt: new Date(),
   };
   const submissionService = loadSubmissionService({
     "@/lib/prisma": { prisma: {

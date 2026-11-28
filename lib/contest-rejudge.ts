@@ -78,7 +78,7 @@ export async function requeueSubmission(
 
     let enqueueResult: Awaited<ReturnType<typeof enqueueJudge>>;
     try {
-      enqueueResult = await enqueueJudge(submissionId);
+      enqueueResult = await enqueueJudge(submissionId, { priority: "rejudge" });
     } catch {
       // Redis may have accepted the job even if the caller lost the response.
       const job = await judgeQueue.getJob(`judge-sub-${submissionId}`).catch(() => undefined);

@@ -8,6 +8,7 @@ import { normalizeProblemSamples, type ProblemSample } from "@/lib/problem-sampl
 import { ProblemArchiveError } from "@/lib/problem-archive";
 import { parsePolygonContest, readImportZip, resolveImportFormat } from "@/lib/polygon-archive";
 import { savePolygonImport } from "@/lib/polygon-import";
+import { syncProblemDataVersion } from "@/lib/problem-bundle-store";
 import {
   ClariCategory,
   ContestRole,
@@ -169,6 +170,9 @@ export async function POST(request: Request) {
     if (resolveImportFormat(formData.get("format"), zip) === "polygon") {
       const contest = await parsePolygonContest(zip, file.name);
       const result = await savePolygonImport(prisma, contest.problems);
+      for (const p of result.importedProblems) {
+        await syncProblemDataVersion(p.id).catch(() => {});
+      }
       return NextResponse.json({
         success: true, importedContests: [], ...result, errors: [],
       });
@@ -366,6 +370,7 @@ export async function POST(request: Request) {
             const fileName = path.basename(dataEntry);
             await fs.writeFile(path.join(dataDir, fileName), content);
           }
+          await syncProblemDataVersion(problem.id).catch(() => {});
 
           // 导入题目附件
           const assetsDir = getAssetsDir(problem.id);

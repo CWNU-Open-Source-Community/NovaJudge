@@ -4,7 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
-import { Verdict } from "./generated/prisma/enums";
+import { JudgeNodeStatus, Verdict } from "./generated/prisma/enums";
 
 type ServerAction = (...args: unknown[]) => Promise<unknown>;
 
@@ -47,6 +47,7 @@ test("the administrator guard accepts the verified super administrator", async (
 const protectedActionFiles = [
   "app/admin/actions.ts",
   "app/admin/api-keys/actions.ts",
+  "app/admin/judge-monitor/actions.ts",
   "app/admin/organizations/actions.ts",
   "app/admin/contests/actions.ts",
   "app/admin/contests/[id]/edit/actions.ts",
@@ -79,16 +80,23 @@ for (const filename of protectedActionFiles) {
         "@/lib/auth": { getCurrentSuper },
         "@/lib/admin-auth": auth,
         "@/lib/prisma": { prisma: forbiddenEffect },
-        "@/lib/generated/prisma/enums": { Verdict },
+        "@/lib/generated/prisma/enums": { Verdict, JudgeNodeStatus },
         "fs": { promises: forbiddenEffect },
         "fs/promises": forbiddenEffect,
         "crypto": { randomBytes: forbiddenEffect },
         "path": path,
         "next/cache": { revalidatePath: forbiddenEffect },
         "@/lib/queue": { enqueueJudge: forbiddenEffect },
+        "@/lib/judge-auth": {
+          generateJudgeNodeToken: forbiddenEffect,
+          generateJudgeJoinToken: forbiddenEffect,
+        },
+        "@/lib/judge-protocol": { normalizePoolNames: forbiddenEffect },
         "@/lib/worker-registry": {
           listJudgeWorkers: forbiddenEffect,
           getJudgeQueueStats: forbiddenEffect,
+          getJudgeClusterOverview: forbiddenEffect,
+          unregisterJudgeWorker: forbiddenEffect,
         },
       });
 

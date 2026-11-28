@@ -57,6 +57,12 @@ jobs:
       - name: Install dependencies and generate Prisma client
         run: npm ci --no-audit --no-fund
 
+      - name: Install, build, and test independent judge package
+        run: |
+          npm --prefix judge ci --no-audit --no-fund
+          npm run judge:build
+          npm run judge:test
+
       - name: Validate Prisma schema
         run: npx prisma validate
 

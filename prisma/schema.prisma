@@ -85,6 +85,55 @@ enum PrintJobStatus {
   CANCELLED
 }
 
+enum JudgeNodeStatus {
+  ENABLED
+  DRAINING
+  DISABLED
+}
+
+// ================= 独立评测机集群 =================
+
+model JudgeNode {
+  id              String          @id @default(uuid())
+  name            String          @unique
+  tokenHash       String          @unique @db.VarChar(64)
+  tokenPrefix     String          @db.VarChar(16)
+  status          JudgeNodeStatus @default(ENABLED)
+  pools           String[]        @default(["default"])
+
+  hostname        String?
+  platform        String?
+  arch            String?
+  cpuCount        Int?
+  concurrency     Int?
+  lastIp          String?
+  goJudgeVersion  String?
+  toolchainHash   String?         @db.VarChar(64)
+  toolchainInfo   Json?
+
+  lastHeartbeatAt DateTime?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  submissions     Submission[]
+
+  @@map("judge_nodes")
+}
+
+model JudgeJoinToken {
+  id        String    @id @default(uuid())
+  name      String
+  tokenHash String    @unique @db.VarChar(64)
+  pools     String[]  @default(["default"])
+  maxUses   Int?
+  usedCount Int       @default(0)
+  expiresAt DateTime?
+  isEnabled Boolean   @default(true)
+  createdAt DateTime  @default(now())
+
+  @@map("judge_join_tokens")
+}
+
 // ================= 用户模块 =================
 
 // 全局管理员
@@ -176,7 +225,8 @@ model Contest {
   status   ContestStatus @default(PENDING)
   visible  Boolean       @default(true) // 是否在首页展示
 
-  config Json? // 封榜配置等
+  config    Json? // 封榜配置等
+  judgePool String? // 可选：指定该比赛路由到的评测池（默认 "default"）
 
   users          User[]
   problems       ContestProblem[]
@@ -292,7 +342,9 @@ model Problem {
   hint     String? @db.Text
 
   // 判题配置缓存 (来自 YAML)
-  judgeConfig Json?
+  judgeConfig   Json?
+  dataVersion   String?   @db.VarChar(64)
+  dataUpdatedAt DateTime?
 
   // 关联
   contestProblems ContestProblem[]
@@ -363,6 +415,10 @@ model Submission {
   passedTests Int @default(0)
   totalTests  Int @default(0)
 
+  judgeNodeId       String?
+  judgeNode         JudgeNode? @relation(fields: [judgeNodeId], references: [id], onDelete: SetNull)
+  judgeAttemptToken String?    @db.VarChar(64)
+
   submittedAt DateTime @default(now())
   balloon     Balloon?
 
@@ -371,6 +427,7 @@ model Submission {
   @@index([contestId, problemId])
   @@index([virtualParticipationId])
   @@index([submittedAt])
+  @@index([judgeNodeId])
   @@map("submissions")
 }
 

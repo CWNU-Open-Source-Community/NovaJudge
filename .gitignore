@@ -49,3 +49,7 @@ next-env.d.ts
 /uploads
 /public/monaco
 /.local/
+/judge/node_modules
+/judge/dist
+/judge/.env
+!/judge/.env.example

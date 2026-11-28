@@ -42,6 +42,7 @@ function harness(kind: "problems" | "contests", auth: "admin" | "user" | "anonym
       },
     },
     "@/lib/generated/prisma/client": { ContestType: { PRIVATE: "PRIVATE" } },
+    "@/lib/problem-bundle-store": { syncProblemDataVersion: async () => null },
     fs: { promises: { mkdir: async () => {}, writeFile: async () => {} } },
     path,
   };

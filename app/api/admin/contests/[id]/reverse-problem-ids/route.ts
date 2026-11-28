@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { getCurrentSuper, UserJwtPayload } from "@/lib/auth";
 import { promises as fs } from "fs";
 import path from "path";
+import { defaultProblemBundleStore } from "@/lib/problem-bundle-store";
 
 const UPLOAD_ROOT = path.join(process.cwd(), "uploads", "problems");
 
@@ -81,6 +82,11 @@ async function swapProblemIds(idA: number, idB: number) {
   // 3. Temp -> B
   await prisma.$executeRaw`UPDATE "problems" SET id = ${idB} WHERE id = ${tempId}`;
   await renameProblemFolder(tempId, idB);
+
+  await Promise.all([
+    defaultProblemBundleStore.invalidateProblemBundles(idA).catch(() => {}),
+    defaultProblemBundleStore.invalidateProblemBundles(idB).catch(() => {}),
+  ]);
 }
 
 async function renameProblemFolder(oldId: number, newId: number) {

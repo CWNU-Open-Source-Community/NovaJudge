@@ -1,5 +1,6 @@
 import { prisma } from "./prisma";
 import bcrypt from "bcryptjs";
+import { ensureBootstrapJudgeNode } from "./judge-auth";
 
 async function resetIdentitySequence(table: string, column: string) {
   const sql = `SELECT setval(pg_get_serial_sequence('"public"."${table}"','${column}'), (SELECT COALESCE(MAX("${column}"),0)+1 FROM "public"."${table}"), false);`;
@@ -61,4 +62,5 @@ export async function initSuperAdmin() {
     }
     console.error("❌ [Bootstrap] Failed to initialize Super Admin:", error);
   }
+  await ensureBootstrapJudgeNode();
 }

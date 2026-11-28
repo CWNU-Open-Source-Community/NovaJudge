@@ -8,6 +8,7 @@ import { normalizeProblemSamples, type ProblemSample } from '@/lib/problem-sampl
 import { ProblemArchiveError } from '@/lib/problem-archive';
 import { parsePolygonProblems, readImportZip, resolveImportFormat } from '@/lib/polygon-archive';
 import { savePolygonImport } from '@/lib/polygon-import';
+import { syncProblemDataVersion } from '@/lib/problem-bundle-store';
 
 const UPLOAD_ROOT = path.join(process.cwd(), 'uploads', 'problems');
 
@@ -58,6 +59,9 @@ export async function POST(request: Request) {
     if (resolveImportFormat(formData.get('format'), zip) === 'polygon') {
       const problems = await parsePolygonProblems(zip);
       const result = await savePolygonImport(prisma, problems);
+      for (const p of result.importedProblems) {
+        await syncProblemDataVersion(p.id).catch(() => {});
+      }
       return NextResponse.json({ success: true, ...result, errors: [] });
     }
 
@@ -179,6 +183,7 @@ export async function POST(request: Request) {
           const fileName = path.basename(dataEntry);
           await fs.writeFile(path.join(dataDir, fileName), content);
         }
+        await syncProblemDataVersion(problem.id).catch(() => {});
 
         // 4.2.5 处理附件
         const assetsDir = getAssetsDir(problem.id);

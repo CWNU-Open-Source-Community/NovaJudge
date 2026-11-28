@@ -1,0 +1,19 @@
+# Build context: ./judge (completely independent of Next.js / Prisma / Redis)
+FROM node:22-alpine AS builder
+WORKDIR /app
+COPY package.json package-lock.json* ./
+RUN npm ci --no-audit --no-fund
+COPY tsconfig.json ./
+COPY scripts ./scripts
+COPY src ./src
+RUN npm run build
+
+FROM node:22-alpine AS runner
+WORKDIR /app
+ENV NODE_ENV=production
+ENV JUDGE_CACHE_DIR=/var/cache/novajudge
+COPY package.json package-lock.json* ./
+RUN npm ci --omit=dev --no-audit --no-fund
+COPY --from=builder /app/dist ./dist
+RUN mkdir -p /var/cache/novajudge
+ENTRYPOINT ["node", "dist/cli.js"]

@@ -40,6 +40,52 @@ npm run worker:multi -- 2
 已有数据库和缓存服务的部署可跳过 Compose 启动步骤，使用对应服务地址。
 生产环境需要反向代理、HTTPS，并按实际使用方式设置 `ENABLE_SECURE_COOKIE`。
 
+## 独立评测机分机部署（方案 B：云端 / 机房 / 手动）
+
+NovaJudge 采用 **控制面（Web）与执行面（独立评测机）分离** 架构：
+
+- **Web 控制面服务器**：运行 Next.js、PostgreSQL 与 Redis，负责题库管理、队列调度、版本化数据包打包与比赛状态自动流转；**无需安装 `go-judge`**。
+- **独立评测服务器（`judge/` 子包）**：仅运行轻量 `novajudge-agent` + 同机 `go-judge` 沙箱，**零 PostgreSQL、零 Redis、零 Next.js 依赖**，仅通过出站 HTTPS 连接控制面，无需开放评测机入站端口或暴露数据库端口。
+
+### Web 服务器启动
+
+```sh
+docker compose up -d --wait      # 仅启动 PostgreSQL 与 Redis
+npm run db:deploy
+npm run build
+npm run start
+```
+
+（如单机一体化测试，可使用 `docker compose --profile all-in-one up -d --build --wait` 同机启动 `go-judge`。）
+
+### 接入评测机（云端 / 机房 / 手动三种方式）
+
+1. 登录后台进入 **判题监控（`/admin/judge-monitor`）**。
+2. 选择创建 **专属节点令牌（`njj_...`，适合固定云端/物理服务器）** 或 **集群批量接入令牌（`njjoin_...`，适合机房临时扩容多台机器自动注册）**。
+3. 在目标评测服务器上按场景执行：
+
+- **云端 / 机房 Linux（推荐 Docker Compose，内置同机 `go-judge`）**：
+  ```sh
+  CONTROL_PLANE_URL="https://oj.example.com" \
+  JUDGE_TOKEN="njj_xxxxxxxx" \
+  JUDGE_CONCURRENCY=4 \
+  docker compose -f judge/docker-compose.yml up -d --build
+  ```
+- **机房多机批量扩容（Join Token 自动按主机名注册并持久化凭证）**：
+  ```sh
+  CONTROL_PLANE_URL="https://oj.example.com" \
+  JUDGE_JOIN_TOKEN="njjoin_xxxxxxxx" \
+  JUDGE_CONCURRENCY=4 \
+  docker compose -f judge/docker-compose.yml up -d --build
+  ```
+- **手动启动（已有本机 `go-judge` 时，Windows CMD / PowerShell / Linux / macOS 通用）**：
+  ```sh
+  npx tsx judge/src/cli.ts --url "https://oj.example.com" --token "njj_xxxxxxxx" --concurrency 4
+  ```
+  （若评测机只拷贝了独立 `judge/` 目录，可先在 `judge/` 内执行 `npm ci && npm run build`，再执行 `node dist/cli.js --url "https://oj.example.com" --token "njj_xxxxxxxx" --concurrency 4`。）
+
+后台可实时查看各评测机并发槽位、本机 `go-judge` 与编译器版本一致性告警，并随时对单台机器执行 **暂停接单（Drain）**、**停用（Disable）** 或 **重签令牌**。
+
 ## 从旧公开版或旧私有版升级
 
 1. 记录当前代码版本、服务名、启动目录和环境变量；停止 Web、Worker 等所有数据库写入者。

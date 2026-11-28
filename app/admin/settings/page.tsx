@@ -11,9 +11,8 @@ import { AdminPageHeader } from "@/components/admin/AdminPage";
 const envTextZh: Record<string, { label: string; description: string }> = {
   DATABASE_URL: { label: "数据库地址", description: "Prisma 使用的 PostgreSQL 连接字符串。" },
   REDIS_URL: { label: "Redis 地址", description: "判题队列、缓存和实时状态使用的 Redis 连接字符串。" },
-  GO_JUDGE_API: { label: "go-judge 接口地址", description: "go-judge 判题沙箱的基本地址。" },
   EXTERNAL_AUTH_URL: { label: "外部认证地址", description: "外部身份认证服务的密码登录接口。" },
-  NOVAJUDGE_URL: { label: "NovaJudge 站点地址", description: "命令行工具和自动登录使用的站点地址。" },
+  NOVAJUDGE_URL: { label: "NovaJudge 站点地址", description: "命令行工具、评测机接入和自动登录使用的控制面站点地址。" },
 };
 
 type EnvSetting = {

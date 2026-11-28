@@ -165,13 +165,29 @@ export default async function AdminDashboard() {
             <div>
               <h2 className="flex items-center gap-2 text-base font-semibold text-gray-900">
                 <ServerIcon className="size-5 text-gray-500" aria-hidden="true" />
-                {t("Judge sandbox", "判题沙箱")}
+                {t("Judge cluster", "评测集群沙箱")}
               </h2>
-              <p className="mt-1 text-xs text-gray-600">go-judge{stats.judge.version !== "N/A" && ` · ${stats.judge.version}`}</p>
+              <p className="mt-1 text-xs text-gray-600">
+                {t(
+                  `${stats.judge.sandboxOnlineNodes} / ${stats.judge.totalNodes} node sandboxes online`,
+                  `${stats.judge.sandboxOnlineNodes} / ${stats.judge.totalNodes} 个节点沙箱在线`,
+                )}
+                {stats.judge.version !== "N/A" && ` · go-judge ${stats.judge.version}`}
+              </p>
+              {stats.judge.toolchainMismatch && (
+                <p className="mt-1 text-xs font-medium text-amber-700">
+                  {t("Toolchain version mismatch detected across online nodes.", "检测到在线评测机编译器/沙箱版本不一致，请前往判题监控排查。")}
+                </p>
+              )}
             </div>
-            <span className={`rounded-md px-2 py-1 text-xs font-semibold ${isJudgeOnline ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}`}>
-              {isJudgeOnline ? t("Online", "在线") : t("Offline", "离线")}
-            </span>
+            <div className="flex items-center gap-2">
+              <span className={`rounded-md px-2 py-1 text-xs font-semibold ${isJudgeOnline ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}`}>
+                {isJudgeOnline ? t("Online", "在线") : t("Offline", "离线")}
+              </span>
+              <Link href="/admin/judge-monitor" className="admin-button admin-button-small">
+                {t("Manage nodes", "管理节点")}
+              </Link>
+            </div>
           </div>
           <div className="p-4 sm:px-5">
             <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold text-gray-900">

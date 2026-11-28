@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { Prisma } from "@/lib/generated/prisma/client";
 import { parseSingleProblemArchive, ProblemArchiveError } from "@/lib/problem-archive";
 import { replaceProblemFiles, ProblemUpdateBusyError } from "@/lib/problem-update";
+import { syncProblemDataVersion } from "@/lib/problem-bundle-store";
 
 export const runtime = "nodejs";
 
@@ -47,6 +48,9 @@ export async function POST(
       data: { ...archive.data, judgeConfig: archive.data.judgeConfig ?? Prisma.DbNull },
       select: { id: true, title: true },
     }));
+    await syncProblemDataVersion(problemId).catch((err) => {
+      console.warn(`Failed to sync problem bundle for #${problemId}:`, err);
+    });
 
     revalidatePath("/admin/problems");
     revalidatePath(`/admin/problems/${problemId}`, "layout");

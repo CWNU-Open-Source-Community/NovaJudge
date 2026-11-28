@@ -15,6 +15,7 @@ import {
   resolveJudgeDataPath,
   type ProblemJudgeConfig,
 } from "@/lib/problem-judge-config";
+import { syncProblemDataVersion } from "@/lib/problem-bundle-store";
 
 const UPLOAD_ROOT = path.join(process.cwd(), "uploads", "problems");
 
@@ -131,6 +132,7 @@ export async function saveYamlConfig(problemId: number, content: string) {
   } finally {
     await fs.rm(temporary, { force: true });
   }
+  await syncProblemDataVersion(problemId);
   revalidatePath(`/admin/problems/${problemId}/data`);
   revalidatePath("/admin/problems");
   return normalizedYaml;
@@ -209,6 +211,7 @@ export async function uploadFiles(problemId: number, formData: FormData) {
     await removeUploadDirectory(staging);
   }
   if (backedUp) await removeUploadDirectory(backup);
+  await syncProblemDataVersion(problemId);
   revalidatePath(`/admin/problems/${problemId}/data`);
   revalidatePath("/admin/problems");
   return newYaml;
@@ -221,6 +224,7 @@ export async function deleteFile(problemId: number, fileName: string) {
   try {
     await fs.unlink(filePath);
   } catch {}
+  await syncProblemDataVersion(problemId);
   revalidatePath(`/admin/problems/${problemId}/data`);
 }
 
@@ -257,5 +261,6 @@ export async function saveFileContent(
   const filePath = resolveJudgeDataPath(dir, fileName);
 
   await fs.writeFile(filePath, content);
+  await syncProblemDataVersion(problemId);
   revalidatePath(`/admin/problems/${problemId}/data`);
 }

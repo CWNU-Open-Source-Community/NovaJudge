@@ -25,13 +25,6 @@ export const ENV_SETTING_DEFINITIONS: EnvSettingDefinition[] = [
     restartRequired: true,
   },
   {
-    key: "GO_JUDGE_API",
-    label: "Go Judge API",
-    description: "Base URL for the go-judge service.",
-    placeholder: "http://localhost:5050",
-    restartRequired: true,
-  },
-  {
     key: "EXTERNAL_AUTH_URL",
     label: "External Login URL",
     description: "Password-login endpoint for the external identity provider.",

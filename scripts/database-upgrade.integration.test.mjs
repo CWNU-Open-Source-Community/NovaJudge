@@ -83,7 +83,13 @@ for (const edition of ["fresh", "public", "internal", "internal-history", "unifi
       successful(runPrisma(["migrate", "status"], env));
       successful(runPrisma(["migrate", "diff", "--from-config-datasource", "--to-schema", "prisma/schema.prisma", "--exit-code"], env));
       if (original) {
-        assert.deepEqual(await snapshot(client), original);
+        const upgraded = await snapshot(client);
+        assert.deepEqual(stripAddedNullColumns(upgraded), original);
+        assert.equal(upgraded.problems[0].record.dataVersion, null);
+        assert.equal(upgraded.problems[0].record.dataUpdatedAt, null);
+        assert.equal(upgraded.contests[0].record.judgePool, null);
+        assert.equal(upgraded.submissions[0].record.judgeNodeId, null);
+        assert.equal(upgraded.submissions[0].record.judgeAttemptToken, null);
         assert.equal((await client.query("SELECT nextval(pg_get_serial_sequence('problems', 'id')) AS id")).rows[0].id, "65");
       }
       if (internal) {
@@ -96,7 +102,8 @@ for (const edition of ["fresh", "public", "internal", "internal-history", "unifi
       const history = (await client.query('SELECT migration_name FROM _prisma_migrations WHERE finished_at IS NOT NULL ORDER BY migration_name')).rows;
       assert.deepEqual(history.map((row) => row.migration_name), ["00000000000000_baseline",
         ...(edition === "internal-history" ? ["20261013000000_proctored_logins"] : []),
-        "20261117000000_unified_deployment", "20261119000000_organization_directory"]);
+        "20261117000000_unified_deployment", "20261119000000_organization_directory",
+        "20261128000000_remote_judge_nodes"]);
     } finally {
       // Only the freshly generated test namespace can be removed.
       if (!/^nj_upgrade_test_[0-9a-f]{20}$/.test(schema)) throw new Error("Invalid cleanup target");
@@ -113,4 +120,21 @@ async function snapshot(client) {
   for (const table of tables) result[table] = (await client.query(`SELECT to_jsonb(t) AS record FROM "${table}" t ORDER BY id`)).rows;
   result.global_users = (await client.query('SELECT id, username, password, role, "createdAt", "updatedAt" FROM global_users ORDER BY id')).rows;
   return result;
+}
+
+function stripAddedNullColumns(snap) {
+  const added = {
+    problems: ["dataVersion", "dataUpdatedAt"],
+    contests: ["judgePool"],
+    submissions: ["judgeNodeId", "judgeAttemptToken"],
+  };
+  const copy = structuredClone(snap);
+  for (const [table, cols] of Object.entries(added)) {
+    for (const row of copy[table] ?? []) {
+      for (const col of cols) {
+        if (row.record[col] === null) delete row.record[col];
+      }
+    }
+  }
+  return copy;
 }
