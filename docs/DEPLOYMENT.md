@@ -64,25 +64,27 @@ npm run start
 2. 选择创建 **专属节点令牌（`njj_...`，适合固定云端/物理服务器）** 或 **集群批量接入令牌（`njjoin_...`，适合机房临时扩容多台机器自动注册）**。
 3. 在目标评测服务器上按场景执行：
 
-- **云端 / 机房 Linux（推荐 Docker Compose，内置同机 `go-judge`）**：
+- **云端 / 机房 Linux（推荐 Docker Compose，内置同机 `go-judge` 且支持 SSH 反向隧道、Tailscale、局域网与公网直连）**：
   ```sh
   CONTROL_PLANE_URL="https://oj.example.com" \
   JUDGE_TOKEN="njj_xxxxxxxx" \
   JUDGE_CONCURRENCY=4 \
   docker compose -f judge/docker-compose.yml up -d --build
   ```
+  *(内网 OJ 临时扩展公网云评测机时，在内网 OJ 执行 `ssh -N -R 3001:127.0.0.1:3001 root@云机IP`，云机 `CONTROL_PLANE_URL` 直接填 `http://127.0.0.1:3001` 即可。)*
 - **机房多机批量扩容（Join Token 自动按主机名注册并持久化凭证）**：
   ```sh
-  CONTROL_PLANE_URL="https://oj.example.com" \
+  CONTROL_PLANE_URL="http://192.168.1.100:3001" \
   JUDGE_JOIN_TOKEN="njjoin_xxxxxxxx" \
   JUDGE_CONCURRENCY=4 \
   docker compose -f judge/docker-compose.yml up -d --build
   ```
 - **手动启动（已有本机 `go-judge` 时，Windows CMD / PowerShell / Linux / macOS 通用）**：
   ```sh
-  npx tsx judge/src/cli.ts --url "https://oj.example.com" --token "njj_xxxxxxxx" --concurrency 4
+  # 新机器首次运行前先安装并编译 judge 依赖
+  cd judge && npm ci && npm run build && cd ..
+  node judge/dist/cli.js --url "https://oj.example.com" --token "njj_xxxxxxxx" --concurrency 4
   ```
-  （若评测机只拷贝了独立 `judge/` 目录，可先在 `judge/` 内执行 `npm ci && npm run build`，再执行 `node dist/cli.js --url "https://oj.example.com" --token "njj_xxxxxxxx" --concurrency 4`。）
 
 后台可实时查看各评测机并发槽位、本机 `go-judge` 与编译器版本一致性告警，并随时对单台机器执行 **暂停接单（Drain）**、**停用（Disable）** 或 **重签令牌**。
 

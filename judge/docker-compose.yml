@@ -1,8 +1,12 @@
 # 独立评测服务器一键编排（适用于云端 ECS / 校园机房物理机 / 独立 Linux 节点）
+# 支持公网 HTTPS、局域网 IP、Tailscale 虚拟内网，以及 SSH 反向隧道（http://127.0.0.1:3001）直连。
+#
 # 用法：
-#   CONTROL_PLANE_URL=https://oj.example.com JUDGE_TOKEN=njj_xxx docker compose -f judge/docker-compose.yml up -d --build
-# 或使用机房批量 Join Token：
-#   CONTROL_PLANE_URL=https://oj.example.com JUDGE_JOIN_TOKEN=njjoin_xxx docker compose -f judge/docker-compose.yml up -d --build
+#   CONTROL_PLANE_URL="https://oj.example.com" JUDGE_TOKEN="njj_xxx" JUDGE_CONCURRENCY=4 docker compose -f judge/docker-compose.yml up -d --build
+# SSH 反向隧道用法（先在内网 OJ 执行 ssh -N -R 3001:127.0.0.1:3001 root@云机IP）：
+#   CONTROL_PLANE_URL="http://127.0.0.1:3001" JUDGE_TOKEN="njj_xxx" JUDGE_CONCURRENCY=4 docker compose -f judge/docker-compose.yml up -d --build
+# 机房批量 Join Token 用法：
+#   CONTROL_PLANE_URL="http://192.168.1.100:3001" JUDGE_JOIN_TOKEN="njjoin_xxx" JUDGE_CONCURRENCY=4 docker compose -f judge/docker-compose.yml up -d --build
 
 services:
   go-judge:
@@ -13,13 +17,15 @@ services:
     restart: unless-stopped
     privileged: true
     cgroup: host
+    network_mode: host
     shm_size: ${GO_JUDGE_SHM_SIZE:-1g}
+    # 仅绑定本机回环 127.0.0.1，外网无法访问；选手代码仍运行在独立隔离的空网络命名空间中。
+    entrypoint: ["/opt/go-judge", "-http-addr", "127.0.0.1:${GO_JUDGE_PORT:-5050}"]
     volumes:
       - /tmp/judge:/tmp/judge
       - /sys/fs/cgroup:/sys/fs/cgroup:rw
-    # 安全原则：不向宿主机暴露 5050 端口，仅限同 Compose 内网的 judge-agent 访问
     healthcheck:
-      test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://127.0.0.1:5050/config"]
+      test: ["CMD-SHELL", "curl --fail --silent --show-error http://127.0.0.1:${GO_JUDGE_PORT:-5050}/config"]
       interval: 10s
       timeout: 5s
       retries: 6
@@ -31,11 +37,12 @@ services:
       context: .
       dockerfile: Dockerfile.agent
     restart: unless-stopped
+    network_mode: host
     depends_on:
       go-judge:
         condition: service_healthy
     environment:
-      CONTROL_PLANE_URL: ${CONTROL_PLANE_URL:?Set CONTROL_PLANE_URL (e.g. https://oj.example.com)}
+      CONTROL_PLANE_URL: ${CONTROL_PLANE_URL:?Set CONTROL_PLANE_URL (e.g. https://oj.example.com or http://127.0.0.1:3001)}
       JUDGE_TOKEN: ${JUDGE_TOKEN:-}
       JUDGE_JOIN_TOKEN: ${JUDGE_JOIN_TOKEN:-}
       JUDGE_NAME: ${JUDGE_NAME:-}
@@ -43,7 +50,7 @@ services:
       JUDGE_POOLS: ${JUDGE_POOLS:-default}
       JUDGE_CACHE_MAX_GB: ${JUDGE_CACHE_MAX_GB:-20}
       JUDGE_WALL_WATCHDOG_MS: ${JUDGE_WALL_WATCHDOG_MS:-60000}
-      GO_JUDGE_API: "http://go-judge:5050"
+      GO_JUDGE_API: "http://127.0.0.1:${GO_JUDGE_PORT:-5050}"
       JUDGE_CACHE_DIR: "/var/cache/novajudge"
     volumes:
       - judge_cache:/var/cache/novajudge

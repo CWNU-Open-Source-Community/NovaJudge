@@ -104,7 +104,7 @@ export default function JudgeNodeManager({
   const [submitting, setSubmitting] = useState(false);
 
   const [issuedSecret, setIssuedSecret] = useState<IssuedSecret | null>(null);
-  const [snippetTab, setSnippetTab] = useState<"cli" | "docker-unix" | "docker-ps" | "env">("cli");
+  const [snippetTab, setSnippetTab] = useState<"docker-unix" | "cli" | "docker-ps" | "env">("docker-unix");
   const [deletingNode, setDeletingNode] = useState<RegisteredJudgeNodeView | null>(null);
   const [rotatingNode, setRotatingNode] = useState<RegisteredJudgeNodeView | null>(null);
   const [deletingJoinId, setDeletingJoinId] = useState<string | null>(null);
@@ -273,21 +273,22 @@ export default function JudgeNodeManager({
     toast.success(t("Join token revoked", "接入令牌已撤销"));
   };
 
-  const buildLaunchSnippet = (secret: IssuedSecret, tab: "cli" | "docker-unix" | "docker-ps" | "env") => {
+  const buildLaunchSnippet = (secret: IssuedSecret, tab: "docker-unix" | "cli" | "docker-ps" | "env") => {
     const poolsCsv = secret.pools.join(",");
     const envVar = secret.kind === "node" ? "JUDGE_TOKEN" : "JUDGE_JOIN_TOKEN";
     const cliFlag = secret.kind === "node" ? "--token" : "--join-token";
+    const normalizedUrl = effectiveUrl.trim().replace(/\/+$/, "") || "http://127.0.0.1:3001";
 
-    if (tab === "cli") {
-      return `npx tsx judge/src/cli.ts --url "${effectiveUrl}" ${cliFlag} "${secret.token}" --pools "${poolsCsv}" --concurrency 4`;
-    }
     if (tab === "docker-unix") {
-      return `CONTROL_PLANE_URL="${effectiveUrl}" ${envVar}="${secret.token}" JUDGE_POOLS="${poolsCsv}" JUDGE_CONCURRENCY=4 docker compose -f judge/docker-compose.yml up -d --build`;
+      return `CONTROL_PLANE_URL="${normalizedUrl}" ${envVar}="${secret.token}" JUDGE_POOLS="${poolsCsv}" JUDGE_CONCURRENCY=4 docker compose -f judge/docker-compose.yml up -d --build`;
+    }
+    if (tab === "cli") {
+      return `node judge/dist/cli.js --url "${normalizedUrl}" ${cliFlag} "${secret.token}" --pools "${poolsCsv}" --concurrency 4`;
     }
     if (tab === "docker-ps") {
-      return `$env:CONTROL_PLANE_URL="${effectiveUrl}"; $env:${envVar}="${secret.token}"; $env:JUDGE_POOLS="${poolsCsv}"; $env:JUDGE_CONCURRENCY="4"; docker compose -f judge/docker-compose.yml up -d --build`;
+      return `$env:CONTROL_PLANE_URL="${normalizedUrl}"; $env:${envVar}="${secret.token}"; $env:JUDGE_POOLS="${poolsCsv}"; $env:JUDGE_CONCURRENCY="4"; docker compose -f judge/docker-compose.yml up -d --build`;
     }
-    return `# 保存为 judge/.env 后执行：docker compose --env-file judge/.env -f judge/docker-compose.yml up -d --build\nCONTROL_PLANE_URL="${effectiveUrl}"\n${envVar}="${secret.token}"\nJUDGE_POOLS="${poolsCsv}"\nJUDGE_CONCURRENCY=4\nGO_JUDGE_API="http://127.0.0.1:5050"`;
+    return `# 保存为 judge/.env 后执行：docker compose --env-file judge/.env -f judge/docker-compose.yml up -d --build\nCONTROL_PLANE_URL="${normalizedUrl}"\n${envVar}="${secret.token}"\nJUDGE_POOLS="${poolsCsv}"\nJUDGE_CONCURRENCY=4\nGO_JUDGE_API="http://127.0.0.1:5050"`;
   };
 
   const onlineCount = cluster.nodes.filter((n) => n.online).length;
@@ -518,12 +519,36 @@ export default function JudgeNodeManager({
               </button>
             </div>
 
+            <div className="mt-3 grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium text-blue-950">
+                  {t(
+                    "Control plane URL (as reachable from the judge server)",
+                    "评测机访问控制面的地址（修改后下方命令实时更新）",
+                  )}
+                </span>
+                <input
+                  type="text"
+                  value={baseUrl}
+                  onChange={(e) => setBaseUrl(e.target.value)}
+                  placeholder="http://192.168.1.100:3001"
+                  className="admin-input bg-white font-mono text-xs"
+                />
+              </label>
+              <p className="text-[11px] text-blue-800 sm:pb-2">
+                {t(
+                  "Intranet IP / Tailscale 100.x / SSH tunnel 127.0.0.1:3001",
+                  "内网填 192.168.x.x，Tailscale 填 100.x.x.x，SSH 反向隧道填 http://127.0.0.1:3001",
+                )}
+              </p>
+            </div>
+
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
               <div className="inline-flex flex-wrap rounded-lg border border-blue-200 bg-white p-0.5 text-xs font-medium">
                 {(
                   [
-                    ["cli", t("CLI (Win / macOS / Linux)", "手动命令行（CMD / PowerShell / Linux 通用）")],
-                    ["docker-unix", t("Docker (Linux / macOS)", "Docker（Linux / macOS）")],
+                    ["docker-unix", t("Linux Docker Compose (Recommended)", "Linux Docker 一键开（推荐，支持 SSH 隧道 / Tailscale / 内网）")],
+                    ["cli", t("Manual CLI (Win / macOS / Linux)", "手动命令行（CMD / PowerShell / Linux 通用）")],
                     ["docker-ps", t("Docker (Windows PowerShell)", "Docker（Windows PowerShell）")],
                     ["env", ".env"],
                   ] as const
@@ -549,6 +574,14 @@ export default function JudgeNodeManager({
                 {t("Copy command", "复制启动命令")}
               </button>
             </div>
+            {snippetTab === "cli" && (
+              <p className="mt-2 text-[11px] text-blue-900">
+                {t(
+                  "First time on a new machine: run `cd judge && npm ci && npm run build` once before executing the command below.",
+                  "新机器首次使用手动命令行前，先执行一次 `cd judge && npm ci && npm run build` 安装并编译轻量评测依赖。",
+                )}
+              </p>
+            )}
             <pre className="mt-2 overflow-x-auto rounded-lg bg-slate-900 p-3 font-mono text-xs text-slate-100">
               {buildLaunchSnippet(issuedSecret, snippetTab)}
             </pre>
