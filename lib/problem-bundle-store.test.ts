@@ -100,3 +100,31 @@ test("keeps only the 2 most recent bundles and invalidates cleanly", async (t) =
   await store.invalidateProblemBundles(20);
   await assert.rejects(fs.access(path.join(bundleRoot, "20")));
 });
+
+test("native zlib bundle builder handles empty, compressible, incompressible, and nested UTF-8 files deterministically", async (t) => {
+  const { uploadRoot, store } = await setupStore(t);
+  const dataDir = path.join(uploadRoot, "33", "data");
+  await fs.mkdir(path.join(dataDir, "sub"), { recursive: true });
+  const compressible = "novajudge-test-line-0123456789\n".repeat(2000);
+  const incompressible = Buffer.from([0x1f, 0x8b, 0x08, 0x99, 0xab, 0xcd, 0xef, 0x42, 0x11, 0x73]);
+  await fs.writeFile(path.join(dataDir, "empty.out"), "");
+  await fs.writeFile(path.join(dataDir, "big.in"), compressible);
+  await fs.writeFile(path.join(dataDir, "raw.bin"), incompressible);
+  await fs.writeFile(path.join(dataDir, "sub", "测试.txt"), "utf8-ok");
+
+  const first = await store.ensureBundle(33);
+  assert.ok(first);
+  const bytes = await fs.readFile(first.filePath);
+  const zip = await JSZip.loadAsync(bytes);
+
+  assert.equal(await zip.file("empty.out")?.async("text"), "");
+  assert.equal(await zip.file("big.in")?.async("text"), compressible);
+  assert.deepEqual(await zip.file("raw.bin")?.async("nodebuffer"), incompressible);
+  assert.equal(await zip.file("sub/测试.txt")?.async("text"), "utf8-ok");
+
+  // Rebuilding from scratch produces byte-identical SHA-256
+  await store.invalidateProblemBundles(33);
+  const second = await store.ensureBundle(33);
+  assert.ok(second);
+  assert.equal(second.sha256, first.sha256);
+});

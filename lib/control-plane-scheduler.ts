@@ -12,9 +12,10 @@ export interface ControlPlaneSchedulerDeps {
   tryAcquireLease: (ownerId: string) => Promise<boolean>;
   updateContests: (now: Date) => Promise<{ started: number; ended: number }>;
   reapExpiredLeases: (nowMs: number) => Promise<ReapedJobEvent[]>;
-  reconcileRequeuedSubmission: (submissionId: string) => Promise<void>;
-  reconcileFailedSubmission: (submissionId: string, attempts: number) => Promise<void>;
+  reconcileRequeuedSubmission: (submissionId: string, expiredLeaseToken: string) => Promise<void>;
+  reconcileFailedSubmission: (submissionId: string, attempts: number, expiredLeaseToken: string) => Promise<void>;
   reconcileFailedDebug: (debugId: string) => Promise<void>;
+  notifyPools?: (pools: string[]) => Promise<void>;
 }
 
 /**
@@ -33,21 +34,34 @@ export async function runControlPlaneSchedulerTick(
 
   const { started, ended } = await deps.updateContests(now);
   const reapedEvents = await deps.reapExpiredLeases(now.getTime());
+  const requeuedPools = new Set<string>();
 
   for (const event of reapedEvents) {
     try {
       if (event.kind === "SUBMISSION") {
         if (event.action === "requeued") {
-          await deps.reconcileRequeuedSubmission(event.refId);
+          await deps.reconcileRequeuedSubmission(event.refId, event.expiredLeaseToken);
+          requeuedPools.add(event.pool);
         } else {
-          await deps.reconcileFailedSubmission(event.refId, event.attempts);
+          await deps.reconcileFailedSubmission(event.refId, event.attempts, event.expiredLeaseToken);
         }
-      } else if (event.kind === "SAMPLE_DEBUG" && event.action === "failed") {
-        await deps.reconcileFailedDebug(event.refId);
+      } else if (event.kind === "SAMPLE_DEBUG") {
+        if (event.action === "requeued") {
+          requeuedPools.add(event.pool);
+        } else {
+          await deps.reconcileFailedDebug(event.refId);
+        }
       }
     } catch (error) {
       console.error("[ControlPlaneScheduler] Failed to reconcile reaped job", event, error);
+      if (event.action === "requeued") {
+        requeuedPools.add(event.pool);
+      }
     }
+  }
+
+  if (requeuedPools.size > 0 && deps.notifyPools) {
+    await deps.notifyPools([...requeuedPools]);
   }
 
   return { isLeader: true, started, ended, reaped: reapedEvents.length };
@@ -89,18 +103,25 @@ export function startControlPlaneScheduler() {
           });
           return { started: startResult.count, ended: endResult.count };
         },
-        reapExpiredLeases: (nowMs) => judgeDispatcher.reapExpiredLeases({ nowMs }),
-        reconcileRequeuedSubmission: async (submissionId) => {
+        reapExpiredLeases: (nowMs) => judgeDispatcher.reapExpiredLeases({ nowMs, deferWakeup: true }),
+        reconcileRequeuedSubmission: async (submissionId, expiredLeaseToken) => {
           await prisma.submission.updateMany({
-            where: { id: submissionId, verdict: Verdict.JUDGING },
+            where: {
+              id: submissionId,
+              verdict: Verdict.JUDGING,
+              ...(expiredLeaseToken ? { judgeAttemptToken: expiredLeaseToken } : {}),
+            },
             data: { verdict: Verdict.PENDING, judgeAttemptToken: null },
           });
         },
-        reconcileFailedSubmission: async (submissionId, attempts) => {
+        reconcileFailedSubmission: async (submissionId, attempts, expiredLeaseToken) => {
           await prisma.submission.updateMany({
             where: {
               id: submissionId,
               verdict: { in: [Verdict.PENDING, Verdict.JUDGING] },
+              ...(expiredLeaseToken
+                ? { OR: [{ judgeAttemptToken: expiredLeaseToken }, { judgeAttemptToken: null }] }
+                : {}),
             },
             data: {
               verdict: Verdict.SYSTEM_ERROR,
@@ -110,6 +131,7 @@ export function startControlPlaneScheduler() {
           });
           await redis.del(`submission:${submissionId}:progress`).catch(() => {});
         },
+        notifyPools: (pools) => judgeDispatcher.notifyPools(pools),
         reconcileFailedDebug: async (debugId) => {
           const payload: DebugAllSamplesResult = {
             compile: { ok: false, message: "Judge node lost connection while debugging samples." },

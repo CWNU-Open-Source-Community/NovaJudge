@@ -113,9 +113,43 @@ export async function POST(request: Request) {
         continue;
       }
 
+      if (submission.verdict !== Verdict.PENDING && submission.verdict !== Verdict.JUDGING) {
+        await judgeDispatcher.complete({
+          jobId: claimed.jobId,
+          leaseToken: claimed.leaseToken,
+        });
+        continue;
+      }
+
       let dataVersion = submission.problem.dataVersion;
+      let syncedBundle = false;
       if (!dataVersion) {
-        dataVersion = await syncProblemDataVersion(submission.problem.id);
+        syncedBundle = true;
+        const renewIntervalMs = Math.min(15_000, Math.max(5_000, Math.floor(DEFAULT_LEASE_MS / 3)));
+        const renewTimer = setInterval(() => {
+          void judgeDispatcher
+            .renewLease({
+              jobId: claimed.jobId,
+              leaseToken: claimed.leaseToken,
+              leaseMs: DEFAULT_LEASE_MS,
+            })
+            .catch(() => {});
+        }, renewIntervalMs);
+        renewTimer.unref();
+        try {
+          dataVersion = await syncProblemDataVersion(submission.problem.id);
+        } catch (error) {
+          await judgeDispatcher
+            .fail({
+              jobId: claimed.jobId,
+              leaseToken: claimed.leaseToken,
+              retryable: true,
+            })
+            .catch(() => {});
+          throw error;
+        } finally {
+          clearInterval(renewTimer);
+        }
       }
 
       if (!dataVersion) {
@@ -123,8 +157,11 @@ export async function POST(request: Request) {
           jobId: claimed.jobId,
           leaseToken: claimed.leaseToken,
         });
-        await prisma.submission.update({
-          where: { id: submission.id },
+        await prisma.submission.updateMany({
+          where: {
+            id: submission.id,
+            verdict: { in: [Verdict.PENDING, Verdict.JUDGING] },
+          },
           data: {
             verdict: Verdict.SYSTEM_ERROR,
             errorMessage: "Problem has no test data files configured.",
@@ -135,14 +172,47 @@ export async function POST(request: Request) {
         continue;
       }
 
-      await prisma.submission.update({
-        where: { id: submission.id },
+      if (request.signal.aborted) {
+        await judgeDispatcher
+          .fail({
+            jobId: claimed.jobId,
+            leaseToken: claimed.leaseToken,
+            retryable: true,
+          })
+          .catch(() => {});
+        return new NextResponse(null, { status: 204 });
+      }
+
+      if (syncedBundle) {
+        const renewed = await judgeDispatcher.renewLease({
+          jobId: claimed.jobId,
+          leaseToken: claimed.leaseToken,
+          leaseMs: DEFAULT_LEASE_MS,
+        });
+        if (!renewed) {
+          // Lease was already expired and superseded while preparing the bundle; never clobber DB.
+          continue;
+        }
+      }
+
+      const markedJudging = await prisma.submission.updateMany({
+        where: {
+          id: submission.id,
+          verdict: { in: [Verdict.PENDING, Verdict.JUDGING] },
+        },
         data: {
           verdict: Verdict.JUDGING,
           judgeNodeId: node.id,
           judgeAttemptToken: claimed.leaseToken,
         },
       });
+      if (markedJudging.count === 0) {
+        await judgeDispatcher.complete({
+          jobId: claimed.jobId,
+          leaseToken: claimed.leaseToken,
+        });
+        continue;
+      }
 
       const manifest: JudgeJobManifest = {
         kind: "SUBMISSION",

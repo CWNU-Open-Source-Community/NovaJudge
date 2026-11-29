@@ -326,7 +326,7 @@ export class JudgeAgent {
       finished: false,
     };
     let leaseLost = false;
-    const renewIntervalMs = Math.max(5_000, Math.floor((job.leaseMs || 30_000) / 3));
+    const renewIntervalMs = Math.min(15_000, Math.max(5_000, Math.floor((job.leaseMs || 60_000) / 3)));
     const renewTimer = setInterval(() => {
       void this.client
         .reportProgress(job.jobId, {

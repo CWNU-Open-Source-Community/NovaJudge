@@ -245,6 +245,7 @@ for _, jobId in ipairs(expired) do
     local kind = redis.call('HGET', jobKey, 'kind') or ''
     local pool = redis.call('HGET', jobKey, 'pool') or '${DEFAULT_JUDGE_POOL}'
     local refId = redis.call('HGET', jobKey, 'refId') or ''
+    local expiredLeaseToken = redis.call('HGET', jobKey, 'leaseToken') or ''
     local attempts = tonumber(redis.call('HGET', jobKey, 'attempts') or '1')
     local maxAttempts = tonumber(redis.call('HGET', jobKey, 'maxAttempts') or '3')
     local score = tonumber(redis.call('HGET', jobKey, 'score') or tostring(nowMs))
@@ -252,12 +253,12 @@ for _, jobId in ipairs(expired) do
     if attempts < maxAttempts then
       redis.call('HSET', jobKey, 'state', 'waiting', 'ownerNodeId', '', 'leaseToken', '', 'leaseExpiresAt', '0')
       redis.call('ZADD', '${DISPATCHER_PREFIX}:waiting:' .. pool, score, jobId)
-      table.insert(results, { jobId, 'requeued', kind, refId, tostring(attempts), pool })
+      table.insert(results, { jobId, 'requeued', kind, refId, tostring(attempts), pool, expiredLeaseToken })
     else
       redis.call('HSET', jobKey, 'state', 'failed', 'finishedAt', tostring(nowMs), 'leaseToken', '')
       redis.call('EXPIRE', jobKey, failTtlSec)
       redis.call('HINCRBY', statsKey, 'failed', 1)
-      table.insert(results, { jobId, 'failed', kind, refId, tostring(attempts), pool })
+      table.insert(results, { jobId, 'failed', kind, refId, tostring(attempts), pool, expiredLeaseToken })
     end
   end
 end
@@ -283,6 +284,7 @@ export interface ReapedJobEvent {
   refId: string;
   attempts: number;
   pool: string;
+  expiredLeaseToken: string;
 }
 
 export type EnqueueOutcome = "enqueued" | "already-queued" | "already-active";
@@ -584,10 +586,19 @@ export function createJudgeDispatcher(redis: DispatcherRedis) {
       };
     },
 
+    async notifyPools(pools: string[]): Promise<void> {
+      const uniquePools = new Set(pools.filter(Boolean));
+      for (const pool of uniquePools) {
+        await redis.publish(WAKEUP_CHANNEL, pool).catch(() => {});
+        notifyLocalWakeup(pool);
+      }
+    },
+
     async reapExpiredLeases(params?: {
       nowMs?: number;
       batchSize?: number;
       failTtlSeconds?: number;
+      deferWakeup?: boolean;
     }): Promise<ReapedJobEvent[]> {
       const raw = (await redis.eval(
         REAP_EXPIRED_SCRIPT,
@@ -607,12 +618,15 @@ export function createJudgeDispatcher(redis: DispatcherRedis) {
         refId: row[3],
         attempts: Number(row[4]),
         pool: row[5] || DEFAULT_JUDGE_POOL,
+        expiredLeaseToken: row[6] || "",
       }));
 
-      const requeuedPools = new Set(events.filter((e) => e.action === "requeued").map((e) => e.pool));
-      for (const pool of requeuedPools) {
-        await redis.publish(WAKEUP_CHANNEL, pool).catch(() => {});
-        notifyLocalWakeup(pool);
+      if (!params?.deferWakeup) {
+        const requeuedPools = new Set(events.filter((e) => e.action === "requeued").map((e) => e.pool));
+        for (const pool of requeuedPools) {
+          await redis.publish(WAKEUP_CHANNEL, pool).catch(() => {});
+          notifyLocalWakeup(pool);
+        }
       }
       return events;
     },

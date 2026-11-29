@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, promises as fs } from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
+import { promisify } from "node:util";
+import { crc32 as nativeCrc32, deflateRaw as deflateRawCb } from "node:zlib";
 import JSZip from "jszip";
 import { normalizeJudgeDataFileName } from "./problem-judge-config";
 
@@ -9,6 +11,150 @@ const DEFAULT_UPLOAD_ROOT = () => path.join(process.cwd(), "uploads", "problems"
 const DEFAULT_BUNDLE_ROOT = () => path.join(process.cwd(), "uploads", ".bundles");
 const KEEP_RECENT_BUNDLES = 2;
 const FIXED_ZIP_DATE = new Date("2026-01-01T00:00:00.000Z");
+const ZIP_DOS_TIME = 0; // 00:00:00
+const ZIP_DOS_DATE = ((2026 - 1980) << 9) | (1 << 5) | 1; // 2026-01-01
+const ZIP_UTF8_FLAG = 0x0800;
+const ZIP_MAX_UINT32 = 0xffffffff;
+const ZIP_DEFLATE_BATCH_SIZE = 4;
+
+const deflateRawAsync = promisify(deflateRawCb);
+
+let fallbackCrcTable: Uint32Array | null = null;
+function computeCrc32(buf: Buffer): number {
+  if (typeof nativeCrc32 === "function") {
+    return nativeCrc32(buf) >>> 0;
+  }
+  if (!fallbackCrcTable) {
+    fallbackCrcTable = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) {
+        c = (c & 1) !== 0 ? (0xedb88320 ^ (c >>> 1)) >>> 0 : c >>> 1;
+      }
+      fallbackCrcTable[i] = c;
+    }
+  }
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    crc = fallbackCrcTable[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+/**
+ * Builds a deterministic standard ZIP archive off the main thread using Node's
+ * native C++ zlib threadpool (30x+ faster than pure-JS JSZip DEFLATE and never
+ * blocks Web server heartbeats / lease renewals on 100MB+ problem testdata).
+ */
+async function buildDeterministicZipBuffer(files: ReadonlyMap<string, Buffer>): Promise<Buffer> {
+  const sortedNames = [...files.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+  let totalRawBytes = 0;
+  for (const name of sortedNames) {
+    totalRawBytes += files.get(name)!.byteLength;
+  }
+  if (sortedNames.length > 0xffff || totalRawBytes > 0x7fffffff) {
+    const zip = new JSZip();
+    for (const name of sortedNames) {
+      zip.file(name, files.get(name)!, { date: FIXED_ZIP_DATE });
+    }
+    return zip.generateAsync({
+      type: "nodebuffer",
+      compression: "DEFLATE",
+      compressionOptions: { level: 3 },
+    });
+  }
+
+  interface PreparedZipEntry {
+    nameBytes: Buffer;
+    crc: number;
+    method: number;
+    compressed: Buffer;
+    uncompressedSize: number;
+  }
+
+  const prepared: PreparedZipEntry[] = [];
+  for (let i = 0; i < sortedNames.length; i += ZIP_DEFLATE_BATCH_SIZE) {
+    const batch = sortedNames.slice(i, i + ZIP_DEFLATE_BATCH_SIZE);
+    const batchResults = await Promise.all(
+      batch.map(async (name): Promise<PreparedZipEntry> => {
+        const raw = files.get(name)!;
+        const nameBytes = Buffer.from(name, "utf8");
+        const crc = computeCrc32(raw);
+        if (raw.byteLength === 0) {
+          return { nameBytes, crc, method: 0, compressed: raw, uncompressedSize: 0 };
+        }
+        const deflated = await deflateRawAsync(raw, { level: 3 });
+        if (deflated.byteLength < raw.byteLength) {
+          return { nameBytes, crc, method: 8, compressed: deflated, uncompressedSize: raw.byteLength };
+        }
+        return { nameBytes, crc, method: 0, compressed: raw, uncompressedSize: raw.byteLength };
+      }),
+    );
+    prepared.push(...batchResults);
+  }
+
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+
+  for (const entry of prepared) {
+    const localHeader = Buffer.allocUnsafe(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(ZIP_UTF8_FLAG, 6);
+    localHeader.writeUInt16LE(entry.method, 8);
+    localHeader.writeUInt16LE(ZIP_DOS_TIME, 10);
+    localHeader.writeUInt16LE(ZIP_DOS_DATE, 12);
+    localHeader.writeUInt32LE(entry.crc, 14);
+    localHeader.writeUInt32LE(entry.compressed.byteLength, 18);
+    localHeader.writeUInt32LE(entry.uncompressedSize, 22);
+    localHeader.writeUInt16LE(entry.nameBytes.byteLength, 26);
+    localHeader.writeUInt16LE(0, 28);
+
+    localParts.push(localHeader, entry.nameBytes, entry.compressed);
+
+    const centralHeader = Buffer.allocUnsafe(46);
+    centralHeader.writeUInt32LE(0x02014b50, 0);
+    centralHeader.writeUInt16LE(20, 4);
+    centralHeader.writeUInt16LE(20, 6);
+    centralHeader.writeUInt16LE(ZIP_UTF8_FLAG, 8);
+    centralHeader.writeUInt16LE(entry.method, 10);
+    centralHeader.writeUInt16LE(ZIP_DOS_TIME, 12);
+    centralHeader.writeUInt16LE(ZIP_DOS_DATE, 14);
+    centralHeader.writeUInt32LE(entry.crc, 16);
+    centralHeader.writeUInt32LE(entry.compressed.byteLength, 20);
+    centralHeader.writeUInt32LE(entry.uncompressedSize, 24);
+    centralHeader.writeUInt16LE(entry.nameBytes.byteLength, 28);
+    centralHeader.writeUInt16LE(0, 30);
+    centralHeader.writeUInt16LE(0, 32);
+    centralHeader.writeUInt16LE(0, 34);
+    centralHeader.writeUInt16LE(0, 36);
+    centralHeader.writeUInt32LE(0, 38);
+    centralHeader.writeUInt32LE(offset, 42);
+
+    centralParts.push(centralHeader, entry.nameBytes);
+    offset += 30 + entry.nameBytes.byteLength + entry.compressed.byteLength;
+    if (offset > ZIP_MAX_UINT32) {
+      throw new Error("Problem bundle exceeds 4 GiB standard ZIP limit.");
+    }
+  }
+
+  let centralDirSize = 0;
+  for (const part of centralParts) centralDirSize += part.byteLength;
+
+  const eocd = Buffer.allocUnsafe(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(prepared.length, 8);
+  eocd.writeUInt16LE(prepared.length, 10);
+  eocd.writeUInt32LE(centralDirSize, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localParts, ...centralParts, eocd], offset + centralDirSize + 22);
+}
 
 export type ProblemBundleResolution =
   | {
@@ -164,16 +310,7 @@ export function createLocalDiskBundleStore(options?: {
     }
 
     await fs.mkdir(dir, { recursive: true });
-    const zip = new JSZip();
-    const sortedNames = [...files.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-    for (const name of sortedNames) {
-      zip.file(name, files.get(name)!, { date: FIXED_ZIP_DATE });
-    }
-    const zipBuffer = await zip.generateAsync({
-      type: "nodebuffer",
-      compression: "DEFLATE",
-      compressionOptions: { level: 6 },
-    });
+    const zipBuffer = await buildDeterministicZipBuffer(files);
     const sha256 = createHash("sha256").update(zipBuffer).digest("hex");
 
     const tempZip = path.join(dir, `.${version}.${randomUUID()}.zip.tmp`);

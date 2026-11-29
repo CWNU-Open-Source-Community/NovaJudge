@@ -120,7 +120,7 @@ export class ControlPlaneClient {
         method: "POST",
         headers: this.authHeaders(),
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.timeout(15_000),
       },
     );
     if (!response.ok) {
@@ -174,7 +174,7 @@ export class ControlPlaneClient {
       method: "GET",
       headers: { Authorization: `Bearer ${this.nodeToken}` },
       redirect: "manual",
-      signal: AbortSignal.timeout(120_000),
+      signal: AbortSignal.timeout(300_000),
     });
 
     if (response.status >= 300 && response.status < 400) {
@@ -186,7 +186,7 @@ export class ControlPlaneClient {
       const targetUrl = new URL(location, this.baseUrl).toString();
       const targetResponse = await this.request(targetUrl, {
         method: "GET",
-        signal: AbortSignal.timeout(120_000),
+        signal: AbortSignal.timeout(300_000),
       });
       if (!targetResponse.ok) {
         throw new ControlPlaneHttpError(

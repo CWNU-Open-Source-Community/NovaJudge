@@ -212,7 +212,7 @@ export interface JudgeFailResponse {
 export const JUDGE_NODE_TOKEN_PREFIX = "njj_";
 export const JUDGE_JOIN_TOKEN_PREFIX = "njjoin_";
 export const DEFAULT_JUDGE_POOL = "default";
-export const DEFAULT_LEASE_MS = 30_000;
+export const DEFAULT_LEASE_MS = 60_000;
 export const MAX_CLAIM_WAIT_MS = 25_000;
 
 export function normalizePoolNames(pools: unknown): string[] {

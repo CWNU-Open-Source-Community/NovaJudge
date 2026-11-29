@@ -6,6 +6,7 @@ import {
   DEBUG_RESULT_KEY_PREFIX,
 } from "@/lib/judge-dispatcher";
 import {
+  DEFAULT_LEASE_MS,
   isTerminalVerdict,
   type JudgeResultRequest,
   type JudgeResultResponse,
@@ -55,11 +56,14 @@ export async function POST(
       return NextResponse.json({ error: "Invalid submission verdict." }, { status: 400 });
     }
 
-    const completed = await judgeDispatcher.complete({
+    // Verify lease ownership and extend it before writing Postgres so the reaper cannot
+    // expire the lease mid-transaction, and DB failures never prematurely complete Redis.
+    const renewed = await judgeDispatcher.renewLease({
       jobId,
       leaseToken: body.leaseToken,
+      leaseMs: DEFAULT_LEASE_MS,
     });
-    if (!completed) {
+    if (!renewed) {
       return NextResponse.json(
         { accepted: false, reason: "Lease expired or already completed." } satisfies JudgeResultResponse,
         { status: 409 },
@@ -94,11 +98,23 @@ export async function POST(
     });
 
     if (updated.count === 0) {
+      const current = await prisma.submission.findUnique({
+        where: { id: submissionId },
+        select: { verdict: true },
+      });
+      if (!current || (current.verdict !== Verdict.PENDING && current.verdict !== Verdict.JUDGING)) {
+        await judgeDispatcher.complete({ jobId, leaseToken: body.leaseToken });
+      }
       return NextResponse.json(
         { accepted: false, reason: "Submission attempt token superseded." } satisfies JudgeResultResponse,
         { status: 409 },
       );
     }
+
+    await judgeDispatcher.complete({
+      jobId,
+      leaseToken: body.leaseToken,
+    });
 
     if (verdict === Verdict.SYSTEM_ERROR) {
       await redis.del(`submission:${submissionId}:progress`).catch(() => {});

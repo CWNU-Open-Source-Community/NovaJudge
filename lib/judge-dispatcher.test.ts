@@ -90,10 +90,12 @@ test("dispatcher fail distinguishes requeued, terminal failure, and lease confli
   assert.equal(conflict.status, "conflict");
 });
 
-test("control-plane scheduler skips work without leader lease and reconciles reaped leases when leader", async () => {
-  const requeued: string[] = [];
-  const failedSubs: Array<[string, number]> = [];
+test("control-plane scheduler skips work without leader lease and reconciles reaped leases before notifying pools", async () => {
+  const order: string[] = [];
+  const requeued: Array<[string, string]> = [];
+  const failedSubs: Array<[string, number, string]> = [];
   const failedDebugs: string[] = [];
+  const notifiedPools: string[][] = [];
   let contestsUpdated = 0;
 
   const nonLeader = await runControlPlaneSchedulerTick({
@@ -107,6 +109,7 @@ test("control-plane scheduler skips work without leader lease and reconciles rea
     reconcileRequeuedSubmission: async () => {},
     reconcileFailedSubmission: async () => {},
     reconcileFailedDebug: async () => {},
+    notifyPools: async () => {},
   });
   assert.equal(nonLeader.isLeader, false);
   assert.equal(contestsUpdated, 0);
@@ -119,22 +122,89 @@ test("control-plane scheduler skips work without leader lease and reconciles rea
       return { started: 1, ended: 2 };
     },
     reapExpiredLeases: async () => [
-      { jobId: "j1", action: "requeued", kind: "SUBMISSION", refId: "sub-a", attempts: 1, pool: "default" },
-      { jobId: "j2", action: "failed", kind: "SUBMISSION", refId: "sub-b", attempts: 3, pool: "default" },
-      { jobId: "j3", action: "failed", kind: "SAMPLE_DEBUG", refId: "dbg-c", attempts: 1, pool: "default" },
+      {
+        jobId: "j1",
+        action: "requeued",
+        kind: "SUBMISSION",
+        refId: "sub-a",
+        attempts: 1,
+        pool: "default",
+        expiredLeaseToken: "tok-expired-a",
+      },
+      {
+        jobId: "j2",
+        action: "failed",
+        kind: "SUBMISSION",
+        refId: "sub-b",
+        attempts: 3,
+        pool: "default",
+        expiredLeaseToken: "tok-expired-b",
+      },
+      {
+        jobId: "j3",
+        action: "failed",
+        kind: "SAMPLE_DEBUG",
+        refId: "dbg-c",
+        attempts: 1,
+        pool: "default",
+        expiredLeaseToken: "tok-expired-c",
+      },
     ],
-    reconcileRequeuedSubmission: async (id) => { requeued.push(id); },
-    reconcileFailedSubmission: async (id, attempts) => { failedSubs.push([id, attempts]); },
-    reconcileFailedDebug: async (id) => { failedDebugs.push(id); },
+    reconcileRequeuedSubmission: async (id, tok) => {
+      order.push(`reconcile:${id}`);
+      requeued.push([id, tok]);
+    },
+    reconcileFailedSubmission: async (id, attempts, tok) => {
+      order.push(`fail:${id}`);
+      failedSubs.push([id, attempts, tok]);
+    },
+    reconcileFailedDebug: async (id) => {
+      order.push(`debug:${id}`);
+      failedDebugs.push(id);
+    },
+    notifyPools: async (pools) => {
+      order.push(`notify:${pools.join(",")}`);
+      notifiedPools.push(pools);
+    },
   });
 
   assert.equal(leader.isLeader, true);
   assert.equal(leader.started, 1);
   assert.equal(leader.ended, 2);
   assert.equal(leader.reaped, 3);
-  assert.deepEqual(requeued, ["sub-a"]);
-  assert.deepEqual(failedSubs, [["sub-b", 3]]);
+  assert.deepEqual(requeued, [["sub-a", "tok-expired-a"]]);
+  assert.deepEqual(failedSubs, [["sub-b", 3, "tok-expired-b"]]);
   assert.deepEqual(failedDebugs, ["dbg-c"]);
+  assert.deepEqual(notifiedPools, [["default"]]);
+  assert.deepEqual(order, ["reconcile:sub-a", "fail:sub-b", "debug:dbg-c", "notify:default"]);
+});
+
+test("reapExpiredLeases parses expiredLeaseToken and respects deferWakeup", async () => {
+  const published: string[] = [];
+  const fakeRedis: DispatcherRedis = {
+    eval: async () => [
+      ["judge-sub-1", "requeued", "SUBMISSION", "sub-1", "1", "default", "lease-old-1"],
+    ],
+    publish: async (_c, msg) => {
+      published.push(msg);
+      return 1;
+    },
+    hget: async () => null,
+    hgetall: async () => ({}),
+    smembers: async () => [],
+    zcard: async () => 0,
+    del: async () => 0,
+    zrem: async () => 0,
+  };
+  const dispatcher = createJudgeDispatcher(fakeRedis);
+
+  const deferred = await dispatcher.reapExpiredLeases({ deferWakeup: true });
+  assert.equal(deferred.length, 1);
+  assert.equal(deferred[0].expiredLeaseToken, "lease-old-1");
+  assert.deepEqual(published, []);
+
+  await dispatcher.notifyPools(["default", "default"]);
+  assert.deepEqual(published, ["default"]);
 });
 
 test("local wakeup resolves immediately on matching pool and aborts cleanly", async (t) => {
