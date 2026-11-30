@@ -6,7 +6,7 @@ Codeforces 的 [通信题公告](https://codeforces.com/blog/entry/147996)采用
 
 ## 题包与配置
 
-新建题目时选择 `Communication (Run twice)`，编辑器会自动生成七个题面 section：`Problem Description`、`First Run`、`Input`、`Output`、`Second Run`、`Input`、`Output`，并预填编码 / 解码示例的说明和 `first` / `second` 输入格式。可直接按题意修改。新建时切换题型会保留各自的题面草稿；编辑已保存的题目不会自动替换题面。
+新建题目时选择 `Communication (Run twice)`，编辑器会自动生成七个题面 section：`题目描述`、`第一次运行`、`输入格式`、`输出格式`、`第二次运行`、`输入格式`、`输出格式`，并预填编码 / 解码示例的说明和 `first` / `second` 输入格式。可直接按题意修改。新建时切换题型会保留各自的题面草稿；编辑已保存的题目不会自动替换题面。
 
 新建题目并选择「通信题」，将以下文件放在同一个 ZIP 根目录后上传到测试数据：
 
